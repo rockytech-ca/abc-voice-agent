@@ -4,7 +4,7 @@ import { createApp } from './server.js';
 import { startWorker } from './worker.js';
 
 if (!config.databaseUrl) {
-  console.error('DATABASE_URL is not set. Copy .env.example to .env and fill it in.');
+  console.error('DATABASE_URL (or NETLIFY_DB_URL) is not set. Copy .env.example to .env and fill it in.');
   process.exit(1);
 }
 for (const [key, val] of [['AGENT_TOOL_SECRET', config.agentToolSecret], ['ADMIN_TOKEN', config.adminToken], ['ARI_BOOKING_URL', config.ari.bookingUrl]]) {

@@ -73,6 +73,13 @@ CREATE TABLE IF NOT EXISTS voice_messages (
 );
 `;
 
+/**
+ * Creates the tables if they're missing. On Netlify Database they come from the migration in
+ * netlify/database/migrations (applied at deploy), so nothing is run there.
+ */
 export async function migrate() {
-  await pool.query(SCHEMA);
+  const { rows } = await pool.query(
+    "SELECT to_regclass('voice_bookings') IS NOT NULL AND to_regclass('voice_messages') IS NOT NULL AS ready",
+  );
+  if (!rows[0].ready) await pool.query(SCHEMA);
 }

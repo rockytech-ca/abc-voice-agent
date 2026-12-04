@@ -23,6 +23,16 @@ const list = (k, d = []) => {
   return v ? v.split(',').map((s) => s.trim()).filter(Boolean) : d;
 };
 
+// Hours per open day: SHOP_OPEN_TIME-SHOP_CLOSE_TIME, unless SHOP_DAY_HOURS overrides a day,
+// e.g. SHOP_DAY_HOURS=6=08:00-17:00 (Saturday closes at 5). 0=Sun ... 6=Sat, comma separated.
+const openDays = list('SHOP_OPEN_DAYS', ['1', '2', '3', '4', '5']).map(Number);
+const dayHours = Object.fromEntries(openDays.map((d) => [d, { open: str('SHOP_OPEN_TIME', '08:00'), close: str('SHOP_CLOSE_TIME', '17:00') }]));
+for (const item of list('SHOP_DAY_HOURS')) {
+  const m = /^([0-6])\s*=\s*(\d{1,2}:\d{2})\s*-\s*(\d{1,2}:\d{2})$/.exec(item);
+  if (m) dayHours[+m[1]] = { open: m[2], close: m[3] };
+  else console.warn(`[config] SHOP_DAY_HOURS: can't read "${item}" (expected like 6=08:00-17:00)`);
+}
+
 const services = list('ARI_SERVICES', ['Other']);
 const fallbackService =
   str('ARI_FALLBACK_SERVICE') ||
@@ -32,7 +42,8 @@ const fallbackService =
 export const config = {
   port: int('PORT', 3000),
   publicBaseUrl: str('PUBLIC_BASE_URL').replace(/\/+$/, ''),
-  databaseUrl: str('DATABASE_URL'),
+  // NETLIFY_DB_URL is set by Netlify Database (netlify/database/migrations); DATABASE_URL (e.g. Neon) wins if both are set
+  databaseUrl: str('DATABASE_URL') || str('NETLIFY_DB_URL'),
   agentToolSecret: str('AGENT_TOOL_SECRET'),
   adminToken: str('ADMIN_TOKEN'),
 
@@ -58,9 +69,10 @@ export const config = {
     description: str('SHOP_DESCRIPTION', 'an auto repair, body and sales shop'),
     address: str('SHOP_ADDRESS'),
     timezone: str('SHOP_TIMEZONE', 'America/Edmonton'),
-    openDays: list('SHOP_OPEN_DAYS', ['1', '2', '3', '4', '5']).map(Number),
+    openDays: Object.keys(dayHours).map(Number),
     openTime: str('SHOP_OPEN_TIME', '08:00'),
     closeTime: str('SHOP_CLOSE_TIME', '17:00'),
+    dayHours,
     minNoticeHours: int('SHOP_MIN_NOTICE_HOURS', 2),
     maxDaysAhead: int('SHOP_MAX_DAYS_AHEAD', 60),
     extraInfo: str('SHOP_EXTRA_INFO'),

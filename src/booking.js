@@ -71,15 +71,33 @@ export function formatDateLong(dateStr) {
   return `${DAY_NAMES[weekday(dateStr)]}, ${MONTH_NAMES[m - 1]} ${d}, ${y}`;
 }
 
+/** Opening hours for a weekday (0=Sun): { open, close } as HH:MM. */
+export function hoursFor(shop, dow) {
+  return shop.dayHours?.[dow] ?? { open: shop.openTime, close: shop.closeTime };
+}
+
+/** "Monday to Friday, 8:00 AM to 6:00 PM; Saturday, 8:00 AM to 5:00 PM" */
 export function hoursText(shop = config.shop) {
   const days = [...shop.openDays].sort((a, b) => a - b);
-  const contiguous = days.every((d, i) => i === 0 || d === days[i - 1] + 1);
-  const dayText = days.length === 0
-    ? 'by appointment'
-    : contiguous && days.length > 2
-      ? `${DAY_NAMES[days[0]]} to ${DAY_NAMES[days[days.length - 1]]}`
-      : days.map((d) => DAY_NAMES[d]).join(', ');
-  return `${dayText}, ${formatTime12(shop.openTime)} to ${formatTime12(shop.closeTime)}`;
+  if (!days.length) return 'by appointment';
+  // Days with the same hours, in groups (first group is open-close of the first day, etc.)
+  const groups = [];
+  for (const d of days) {
+    const h = hoursFor(shop, d);
+    const key = `${h.open}-${h.close}`;
+    let g = groups.find((x) => x.key === key);
+    if (!g) groups.push((g = { key, h, days: [] }));
+    g.days.push(d);
+  }
+  return groups
+    .map(({ h, days: ds }) => {
+      const contiguous = ds.every((d, i) => i === 0 || d === ds[i - 1] + 1);
+      const dayText = contiguous && ds.length > 2
+        ? `${DAY_NAMES[ds[0]]} to ${DAY_NAMES[ds[ds.length - 1]]}`
+        : ds.map((d) => DAY_NAMES[d]).join(', ');
+      return `${dayText}, ${formatTime12(h.open)} to ${formatTime12(h.close)}`;
+    })
+    .join('; ');
 }
 
 // ── phone ──
@@ -152,7 +170,7 @@ export function validateBooking(body, { shop = config.shop, now = new Date() } =
 
     if (!shop.openDays.includes(dow)) {
       errors.push(`The shop is closed on ${DAY_NAMES[dow]}s. Open hours: ${hours}. Ask for another day.`);
-    } else if (toMinutes(time) < toMinutes(shop.openTime) || toMinutes(time) >= toMinutes(shop.closeTime)) {
+    } else if (toMinutes(time) < toMinutes(hoursFor(shop, dow).open) || toMinutes(time) >= toMinutes(hoursFor(shop, dow).close)) {
       errors.push(`${formatTime12(time)} is outside shop hours (${hours}). Ask for a time inside those hours.`);
     }
     if (requestedMs < local.localMs + shop.minNoticeHours * 3_600_000) {
@@ -216,6 +234,8 @@ export function buildAriContext(row) {
     vehicle,
     service: row.service,
     date,
+    // Month counted from 0, no zero padding ("2026-11-8" = Dec 8): what PrimeNG/Angular calendars (ARI) put in data-date
+    date_js: `${+date.slice(0, 4)}-${+date.slice(5, 7) - 1}-${+date.slice(8, 10)}`,
     date_long: dateLong,
     time: row.preferred_time,
     time_12h: time12,
@@ -223,6 +243,7 @@ export function buildAriContext(row) {
     ari_notes: [
       `Booked by phone (AI receptionist), ref ${row.reference}.`,
       row.notes ? `Issue: ${row.notes}` : '',
+      vehicle ? `Vehicle: ${vehicle}.` : '',
       `Caller asked for ${dateLong} at ${time12}.`,
     ].filter(Boolean).join(' '),
   };

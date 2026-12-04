@@ -153,6 +153,11 @@ async function selectDate(scope, step, ctx) {
         return;
       }
     }
+    for (const sel of attrSelectors) {
+      if (await findVisible(scope, { css: sel }, ctx, 0)) {
+        throw new BotError(`${ctx.date_long} isn't open for booking on ARI's calendar`, { retryable: false });
+      }
+    }
     // 3) "December 2026" header is showing -> click the day number
     const header = await findVisible(scope, { text: `${month}\\s+${y}` }, ctx, 0);
     if (header) {
@@ -176,6 +181,32 @@ async function selectDate(scope, step, ctx) {
     await sleep(500);
   }
   throw new BotError(`Couldn't find ${ctx.date_long} on ARI's calendar (tune "selectDate" in the flow file)`);
+}
+
+const squash = (s) => String(s).toLowerCase().replace(/[^a-z0-9]/g, '');
+
+/**
+ * Picks the suggestion that matches value from an autocomplete list that just opened
+ * (exact, then starts-with, then contains; ignoring case, spaces and dashes). null = no match.
+ */
+async function pickOption(scope, value, timeoutMs) {
+  const want = squash(value);
+  const options = scope.locator('[role="option"]:not(.p-autocomplete-empty-message)');
+  const deadline = Date.now() + timeoutMs;
+  let texts = [];
+  do {
+    await sleep(300);
+    texts = (await options.allInnerTexts().catch(() => [])).map((t) => t.trim());
+    const empty = await scope.locator('.p-autocomplete-empty-message, [role="option"]:text-matches("no results", "i")').count().catch(() => 0);
+    if (texts.length || empty) break;
+  } while (Date.now() < deadline);
+  const keys = texts.map(squash);
+  let i = keys.findIndex((k) => k === want);
+  if (i < 0) i = keys.findIndex((k) => k.startsWith(want));
+  if (i < 0) i = keys.findIndex((k) => k.includes(want));
+  if (i < 0) return null;
+  await options.nth(i).click();
+  return texts[i];
 }
 
 function parseSlot(text) {
@@ -257,6 +288,7 @@ export async function submitBookingToAri(browser, row, { flow = loadFlow(), dryR
   let scope = page;
   let bookedSlot = null;
   let stoppedForDryRun = false;
+  let submitClicked = false;
 
   const shot = () => page.screenshot({ type: 'jpeg', quality: 55, fullPage: true }).catch(() => null);
 
@@ -317,6 +349,29 @@ export async function submitBookingToAri(browser, row, { flow = loadFlow(), dryR
             await el.check();
             break;
           }
+          case 'autocomplete':
+          case 'autocompleteIfVisible': {
+            const value = render(step.value, ctx).trim();
+            if (!value && optional) break;
+            const el = await findVisible(scope, step.target, ctx, timeout, { enabledOnly: true });
+            if (!el) {
+              if (optional) break;
+              throw new BotError(`Couldn't find the field ${describe(step)}`);
+            }
+            await el.fill(value);
+            const picked = await pickOption(scope, value, step.optionTimeoutMs ?? 6000);
+            if (!picked) {
+              if (optional) {
+                // Not in ARI's list: leave it empty (it's in the notes too)
+                await el.fill('').catch(() => {});
+                await page.keyboard.press('Escape').catch(() => {});
+                break;
+              }
+              throw new BotError(`ARI's list has no "${value}" for ${describe(step)}`, { retryable: false });
+            }
+            if (step.afterMs) await sleep(step.afterMs);
+            break;
+          }
           case 'selectDate':
             await selectDate(scope, step, ctx);
             if (step.afterMs !== 0) await sleep(step.afterMs ?? 800);
@@ -332,6 +387,7 @@ export async function submitBookingToAri(browser, row, { flow = loadFlow(), dryR
               stoppedForDryRun = true;
               break;
             }
+            submitClicked = true;
             await el.click();
             break;
           }
@@ -346,6 +402,11 @@ export async function submitBookingToAri(browser, row, { flow = loadFlow(), dryR
       } catch (err) {
         const e = err instanceof BotError ? err : new BotError(err.message);
         e.message = `Step ${i + 1} (${describe(step)}): ${e.message}`;
+        if (submitClicked) {
+          // It may already be in ARI: a retry could book it twice, so a person checks instead
+          e.retryable = false;
+          e.message = `Sent to ARI but no confirmation seen, check ARI before entering it again. ${e.message}`;
+        }
         throw e;
       }
       if (stoppedForDryRun) break;

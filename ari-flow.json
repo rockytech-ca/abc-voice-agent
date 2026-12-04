@@ -1,52 +1,45 @@
 {
   "_readme": [
-    "The steps the bot follows on ABC's ARI booking page, top to bottom.",
-    "This is a best guess at ARI's Step-by-Step booking wizard. Check it once against the real page: run `npm run ari:try` with HEADFUL=1 and watch where it stops, then adjust that step.",
-    "`npm run ari:record -- <ARI booking URL>` opens Playwright's recorder, which shows the exact selector of anything you click.",
-    "Targets: {text}, {label}, {placeholder}, {role, name} are case-insensitive regex; {css} is a CSS selector. A list of targets = try each in order.",
-    "Values: {{booking.customer_name}} {{booking.first_name}} {{booking.last_name}} {{booking.phone_formatted}} {{booking.email}} {{booking.vehicle_year}} {{booking.vehicle_make}} {{booking.vehicle_model}} {{booking.service}} {{booking.date}} {{booking.time}} {{booking.ari_notes}}",
-    "Actions: goto, frame, wait, click, clickIfVisible, fill, fillIfVisible, check, checkIfVisible, selectDate, selectTime, submit, waitForText. *IfVisible steps are skipped when the thing isn't on the page."
+    "The steps the bot follows on ABC's ARI booking page (portal.ari.app, 4-step wizard), top to bottom.",
+    "Checked against the real page on 2026-12-03: Select Service -> Select Date & time -> Vehicle Details -> Appointment Details -> Send Request.",
+    "ABC's page has one service, 'Service appointment'. What the caller needs done goes in 'Reason for Appointment' (booking.ari_notes).",
+    "Test with `npm run ari:try` (dry run, never presses Send Request). `npm run ari:record -- <ARI booking URL>` shows the selector of anything you click.",
+    "Targets: {text}, {label}, {placeholder}, {role, name} are case-insensitive regex; {css} is a CSS (or xpath=) selector. A list of targets = try each in order.",
+    "Values: {{booking.customer_name}} {{booking.first_name}} {{booking.last_name}} {{booking.phone_formatted}} {{booking.email}} {{booking.vehicle_year}} {{booking.vehicle_make}} {{booking.vehicle_model}} {{booking.service}} {{booking.date}} {{booking.date_js}} {{booking.time}} {{booking.ari_notes}}",
+    "Actions: goto, frame, wait, click, clickIfVisible, fill, fillIfVisible, autocomplete, autocompleteIfVisible, check, checkIfVisible, selectDate, selectTime, submit, waitForText. *IfVisible steps are skipped when the thing isn't on the page.",
+    "ARI's buttons start with an icon, so button names are matched at the end ('continue\\s*$'), not the start."
   ],
   "steps": [
     { "action": "goto", "url": "{{env.ARI_BOOKING_URL}}" },
 
-    { "action": "clickIfVisible", "timeoutMs": 8000,
-      "target": [{ "role": "button", "name": "step.?by.?step" }, { "text": "^\\s*step.?by.?step" }] },
+    { "action": "click", "afterMs": 600, "_note": "the service card's Select button",
+      "target": { "role": "button", "name": "select\\s*$" } },
+    { "action": "click", "afterMs": 1500, "target": { "role": "button", "name": "continue\\s*$" } },
 
-    { "action": "click", "afterMs": 500,
-      "target": [
-        { "role": "button", "name": "^\\s*{{booking.service}}\\b" },
-        { "text": "^\\s*{{booking.service}}\\s*$" },
-        { "text": "{{booking.service}}" }
-      ] },
-    { "action": "clickIfVisible", "target": { "role": "button", "name": "^\\s*(next|continue)\\s*$" } },
+    { "action": "selectDate", "afterMs": 1500,
+      "dateSelectors": ["span.p-datepicker-day[data-date=\"{{booking.date_js}}\"]"] },
+    { "action": "selectTime", "slotSelector": "div.slot" },
 
-    { "action": "selectDate" },
-    { "action": "selectTime" },
-    { "action": "clickIfVisible", "afterMs": 500, "target": { "role": "button", "name": "^\\s*(next|continue)\\s*$" } },
+    { "action": "autocompleteIfVisible", "timeoutMs": 15000, "value": "{{booking.vehicle_year}}",
+      "target": { "css": "xpath=//*[normalize-space(text())='Year']/following::input[1]" } },
+    { "action": "autocomplete", "afterMs": 1000, "value": "{{booking.vehicle_make}}",
+      "target": [{ "placeholder": "vehicle make" }] },
+    { "action": "autocompleteIfVisible", "value": "{{booking.vehicle_model}}",
+      "target": { "css": "xpath=//*[normalize-space(text())='Model']/following::input[1]" } },
+    { "action": "click", "afterMs": 1500, "target": { "role": "button", "name": "continue\\s*$" } },
 
-    { "action": "fillIfVisible", "value": "{{booking.first_name}}",
-      "target": [{ "label": "first\\s*name" }, { "placeholder": "first\\s*name" }] },
-    { "action": "fillIfVisible", "value": "{{booking.last_name}}",
-      "target": [{ "label": "last\\s*name" }, { "placeholder": "last\\s*name" }] },
-    { "action": "fillIfVisible", "value": "{{booking.customer_name}}",
-      "target": [{ "label": "^\\s*(full\\s*)?name\\s*\\*?\\s*$" }, { "placeholder": "^\\s*(full\\s*)?name" }, { "css": "input[name='name' i], input[name*='client' i][name*='name' i]" }] },
+    { "action": "fill", "value": "{{booking.customer_name}}",
+      "target": [{ "placeholder": "first.*last\\s*name" }, { "placeholder": "name" }] },
     { "action": "fill", "value": "{{booking.phone_formatted}}",
-      "target": [{ "label": "phone" }, { "placeholder": "phone" }, { "css": "input[type='tel']" }] },
+      "target": [{ "placeholder": "phone" }, { "css": "input[type='tel']" }] },
     { "action": "fillIfVisible", "value": "{{booking.email}}",
-      "target": [{ "label": "e-?mail" }, { "placeholder": "e-?mail" }, { "css": "input[type='email']" }] },
-    { "action": "fillIfVisible", "value": "{{booking.vehicle_year}}",
-      "target": [{ "label": "^\\s*(vehicle\\s*)?year" }, { "placeholder": "^\\s*year" }] },
-    { "action": "fill", "value": "{{booking.vehicle_make}}",
-      "target": [{ "label": "^\\s*(vehicle\\s*)?make" }, { "placeholder": "^\\s*make" }] },
-    { "action": "fillIfVisible", "value": "{{booking.vehicle_model}}",
-      "target": [{ "label": "^\\s*(vehicle\\s*)?model" }, { "placeholder": "^\\s*model" }] },
-    { "action": "fillIfVisible", "value": "{{booking.ari_notes}}",
-      "target": [{ "label": "note|comment|message|describe|concern|problem|issue" }, { "placeholder": "note|comment|message|describe|concern|problem|issue" }, { "css": "textarea" }] },
+      "target": [{ "placeholder": "e-?mail" }, { "css": "input[type='email']" }] },
+    { "action": "fill", "value": "{{booking.ari_notes}}",
+      "target": [{ "placeholder": "describe|issue|reason" }, { "css": "textarea" }] },
 
     { "action": "submit",
-      "target": [{ "role": "button", "name": "^\\s*(book|submit|confirm|request|send|schedule)" }] },
+      "target": [{ "role": "button", "name": "send request\\s*$" }, { "role": "button", "name": "(book|submit|confirm|request|schedule)\\s*$" }] },
     { "action": "waitForText", "timeoutMs": 25000,
-      "text": "thank you|request (has been |was )?(sent|received|submitted)|booking (is )?(confirmed|received|requested)|appointment (is )?(booked|requested|received)" }
+      "text": "thank you|success|request (has been |was )?(sent|received|submitted)|booking (is )?(confirmed|received|requested|sent)|appointment (is )?(booked|requested|received|confirmed)|we('ll| will) (be in touch|contact|confirm)" }
   ]
 }

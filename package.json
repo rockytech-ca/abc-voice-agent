@@ -19,8 +19,9 @@
     "test:netlify": "node test/netlify.js"
   },
   "dependencies": {
+    "@netlify/database": "^2.0.4",
     "express": "^5.1.0",
-    "light-my-request": "^6.8.1",
+    "light-my-request": "6.6.0",
     "pg": "^8.16.0",
     "playwright": "1.65.2"
   }

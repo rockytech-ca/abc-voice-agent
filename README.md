@@ -86,7 +86,7 @@ Netlify has no always-on server, so the app runs as three functions (`netlify/fu
 
 1. Install the CLI and log in: `npm i -g netlify-cli` then `netlify login`.
 2. In this folder: `netlify init` (or `netlify sites:create`) to make the site. It has no build step; `netlify.toml` serves only `public/`.
-3. Set the env vars on the site (*Site configuration → Environment variables*, or `netlify env:import .env`): `DATABASE_URL` (Neon **pooled** string), `AGENT_TOOL_SECRET`, `ADMIN_TOKEN`, `PUBLIC_BASE_URL` (the site's https URL), `BROWSER_WS_ENDPOINT`, `ARI_BOOKING_URL`, `ARI_SERVICES`, `ARI_DRY_RUN`, the `SHOP_*` values and any alert settings. The ElevenLabs and Twilio keys are only used by `npm run setup:agent` on your PC, so they don't need to be there.
+3. Set the env vars on the site (*Site configuration → Environment variables*, or `netlify env:import .env`): `DATABASE_URL` (Neon **pooled** string), `AGENT_TOOL_SECRET`, `ADMIN_TOKEN`, `PUBLIC_BASE_URL` (the site's https URL), `BROWSER_WS_ENDPOINT`, `ARI_BOOKING_URL`, `ARI_SERVICES`, `ARI_DRY_RUN`, the `SHOP_*` values, and for owner texts `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN`, `TWILIO_PHONE_NUMBER` + `ALERT_SMS_TO`. The ElevenLabs key is only used by `npm run setup:agent` on your PC, so it doesn't need to be there.
 4. `netlify deploy --prod`. Check `https://<site>/health` says `{"ok":true}`.
 5. On your PC, with `PUBLIC_BASE_URL` set to the site URL in `.env`: `npm run setup:agent`, so the agent's tools point at Netlify.
 

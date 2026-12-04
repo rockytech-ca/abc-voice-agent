@@ -26,6 +26,7 @@ const env = {
   ADMIN_TOKEN: ADMIN,
   ARI_BOOKING_URL: 'http://localhost:4101/book',
   ARI_IFRAME_SELECTOR: 'iframe#ari-booking',
+  ARI_FLOW_FILE: 'test/mock-ari-flow.json',
   ARI_DRY_RUN: 'false',
   ARI_SERVICES: 'Oil Change,Tire Change,Brake Inspection,Diagnostics,Body Work Estimate,Other',
   ARI_PHONE_FORMAT: 'digits',

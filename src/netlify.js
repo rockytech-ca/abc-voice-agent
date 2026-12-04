@@ -6,6 +6,7 @@
  *   ari-worker-background  the ARI bot, up to 15 min; started by api right after a booking
  *   ari-worker-cron        every 5 min: starts the background worker if anything is queued
  */
+import fs from 'node:fs';
 import inject from 'light-my-request';
 // Bundled into the function: Netlify's bundler moves src/ around, so it can't be read from disk.
 // Edit ari-flow.json and redeploy to change the steps.
@@ -102,7 +103,9 @@ export async function handleWorker(req) {
     await ensureSchema();
     const { runOnce } = await import('./worker.js');
     // One booking claimed at a time, so nothing is left half-done when the time budget runs out.
-    const summary = await runOnce({ deadline, batchSize: 1, flow: ariFlow });
+    // On Netlify the file isn't on disk (bundled); locally/in tests ARI_FLOW_FILE is read as usual
+    const flow = fs.existsSync(config.ari.flowFile) ? undefined : ariFlow;
+    const summary = await runOnce({ deadline, batchSize: 1, flow });
     console.log('[worker] run finished', JSON.stringify(summary));
   } finally {
     await closePool();
