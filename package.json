@@ -1,0 +1,27 @@
+{
+  "name": "abc-auto-voice-agent",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "ABC Auto AI phone receptionist: ElevenLabs voice agent -> booking queue (Neon) -> bot that enters the booking in ARI",
+  "engines": {
+    "node": ">=20.12"
+  },
+  "scripts": {
+    "start": "node src/index.js",
+    "dev": "node --watch src/index.js",
+    "setup:agent": "node scripts/setup-elevenlabs.js",
+    "fake-call": "node scripts/fake-call.js",
+    "ari:try": "node scripts/try-ari.js",
+    "ari:record": "playwright codegen",
+    "worker:once": "node scripts/run-worker-once.js",
+    "test": "node test/e2e.js",
+    "test:netlify": "node test/netlify.js"
+  },
+  "dependencies": {
+    "express": "^5.1.0",
+    "light-my-request": "^6.8.1",
+    "pg": "^8.16.0",
+    "playwright": "1.65.2"
+  }
+}

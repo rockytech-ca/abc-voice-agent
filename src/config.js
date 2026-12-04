@@ -1,0 +1,108 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+export const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+
+// Load .env if present (Node >= 20.12). Real environment variables win over the file.
+const envFile = process.env.ENV_FILE || path.join(ROOT, '.env');
+if (fs.existsSync(envFile)) process.loadEnvFile(envFile);
+
+const str = (k, d = '') => (process.env[k] ?? '').trim() || d;
+const int = (k, d) => {
+  const n = Number.parseInt(str(k), 10);
+  return Number.isFinite(n) ? n : d;
+};
+const bool = (k, d) => {
+  const v = str(k).toLowerCase();
+  if (!v) return d;
+  return ['1', 'true', 'yes', 'on'].includes(v);
+};
+const list = (k, d = []) => {
+  const v = str(k);
+  return v ? v.split(',').map((s) => s.trim()).filter(Boolean) : d;
+};
+
+const services = list('ARI_SERVICES', ['Other']);
+const fallbackService =
+  str('ARI_FALLBACK_SERVICE') ||
+  [...services].reverse().find((s) => /other/i.test(s)) ||
+  services[services.length - 1];
+
+export const config = {
+  port: int('PORT', 3000),
+  publicBaseUrl: str('PUBLIC_BASE_URL').replace(/\/+$/, ''),
+  databaseUrl: str('DATABASE_URL'),
+  agentToolSecret: str('AGENT_TOOL_SECRET'),
+  adminToken: str('ADMIN_TOKEN'),
+
+  elevenlabs: {
+    apiBase: str('ELEVENLABS_API_BASE', 'https://api.elevenlabs.io'),
+    apiKey: str('ELEVENLABS_API_KEY'),
+    voiceId: str('ELEVENLABS_VOICE_ID'),
+    llm: str('ELEVENLABS_LLM', 'gemini-2.5-flash'),
+    agentId: str('ELEVENLABS_AGENT_ID'),
+    bookingToolId: str('ELEVENLABS_BOOKING_TOOL_ID'),
+    messageToolId: str('ELEVENLABS_MESSAGE_TOOL_ID'),
+    phoneNumberId: str('ELEVENLABS_PHONE_NUMBER_ID'),
+  },
+
+  twilio: {
+    accountSid: str('TWILIO_ACCOUNT_SID'),
+    authToken: str('TWILIO_AUTH_TOKEN'),
+    phoneNumber: str('TWILIO_PHONE_NUMBER'),
+  },
+
+  shop: {
+    name: str('SHOP_NAME', 'ABC Auto'),
+    description: str('SHOP_DESCRIPTION', 'an auto repair, body and sales shop'),
+    address: str('SHOP_ADDRESS'),
+    timezone: str('SHOP_TIMEZONE', 'America/Edmonton'),
+    openDays: list('SHOP_OPEN_DAYS', ['1', '2', '3', '4', '5']).map(Number),
+    openTime: str('SHOP_OPEN_TIME', '08:00'),
+    closeTime: str('SHOP_CLOSE_TIME', '17:00'),
+    minNoticeHours: int('SHOP_MIN_NOTICE_HOURS', 2),
+    maxDaysAhead: int('SHOP_MAX_DAYS_AHEAD', 60),
+    extraInfo: str('SHOP_EXTRA_INFO'),
+    services,
+    fallbackService,
+  },
+
+  ari: {
+    bookingUrl: str('ARI_BOOKING_URL'),
+    iframeSelector: str('ARI_IFRAME_SELECTOR'),
+    dryRun: bool('ARI_DRY_RUN', true),
+    slotFallback: str('ARI_SLOT_FALLBACK', 'nearest'),
+    maxShiftMinutes: int('ARI_MAX_SHIFT_MINUTES', 120),
+    phoneFormat: str('ARI_PHONE_FORMAT', 'digits'),
+    flowFile: path.resolve(ROOT, str('ARI_FLOW_FILE', 'ari-flow.json')),
+    stepTimeoutMs: int('ARI_STEP_TIMEOUT_MS', 15000),
+  },
+
+  worker: {
+    enabled: bool('WORKER_ENABLED', true),
+    intervalMinutes: Math.max(1, int('WORKER_INTERVAL_MINUTES', 5)),
+    processImmediately: bool('PROCESS_IMMEDIATELY', true),
+    maxAttempts: Math.max(1, int('MAX_ATTEMPTS', 3)),
+    batchSize: Math.max(1, int('WORKER_BATCH_SIZE', 5)),
+  },
+
+  browser: {
+    wsEndpoint: str('BROWSER_WS_ENDPOINT'),
+    chromiumPath: str('CHROMIUM_PATH'),
+    headful: bool('HEADFUL', false),
+  },
+
+  alerts: {
+    webhookUrl: str('ALERT_WEBHOOK_URL'),
+    smsTo: str('ALERT_SMS_TO'),
+  },
+};
+
+/** Throws a readable error listing which env vars are missing. */
+export function requireEnv(names) {
+  const missing = names.filter((n) => !str(n));
+  if (missing.length) {
+    throw new Error(`Missing in .env: ${missing.join(', ')}`);
+  }
+}

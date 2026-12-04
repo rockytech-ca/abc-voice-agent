@@ -1,0 +1,16 @@
+# Netlify deploy: see "Deploy on Netlify" in README.md.
+# No build step: Netlify installs the dependencies and bundles netlify/functions/*.
+
+[build]
+  # Only this folder is served as static files. Never point it at the project root:
+  # that would publish the source code.
+  publish = "public"
+
+[build.environment]
+  NODE_VERSION = "22"
+
+# The site root goes to the bookings page (it asks for ADMIN_TOKEN).
+[[redirects]]
+  from = "/"
+  to = "/admin"
+  status = 302
