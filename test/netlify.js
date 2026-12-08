@@ -32,13 +32,16 @@ Object.assign(process.env, {
   SHOP_OPEN_DAYS: '1,2,3,4,5',
   PROCESS_IMMEDIATELY: 'true',
   MAX_ATTEMPTS: '3',
+  WORKER_RETRY_DELAY_SECONDS: '1',
   BROWSER_WS_ENDPOINT: `http://127.0.0.1:${CDP_PORT}`,
   PUBLIC_BASE_URL: '',
 });
 // After the env is set: config reads it when loaded.
 const { handleCron, handleHttp, handleWorker, WORKER_PATH } = await import('../src/netlify.js');
 const { config } = await import('../src/config.js');
+const { createApp } = await import('../src/server.js');
 const { chromium } = await import('playwright');
+const { default: inject } = await import('light-my-request');
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const pool = new pg.Pool({ connectionString: DB });
@@ -164,6 +167,83 @@ await test('api: tool errors come back as a message for the agent', async () => 
 await test('api: take_message', async () => {
   const r = await tool('/voice/tools/take-message', { caller_name: 'Bob', callback_phone: '7805550111', message: 'Wants a bumper quote' });
   assert.equal(r.json.ok, true);
+  const { rows } = await pool.query("SELECT reason FROM voice_messages WHERE caller_name = 'Bob'");
+  assert.equal(rows[0].reason, 'other', 'no reason (agent set up before this change) -> other');
+});
+
+await test('api: live support request is listed with the bookings, never sent to ARI, and can be marked done', async () => {
+  const submissionsBefore = mock.submissions.length;
+  const r = await tool('/voice/tools/take-message', {
+    caller_name: 'Maria Lopez', callback_phone: '7805550177', reason: 'live_support', urgent: false,
+    message: 'Wants to talk to the manager about her last invoice',
+  });
+  assert.equal(r.json.ok, true);
+  assert.match(r.json.message, /person from the shop will call them back/);
+  await settle();
+  assert.equal(mock.submissions.length, submissionsBefore, 'nothing entered in ARI');
+  assert.equal((await pool.query("SELECT count(*)::int AS n FROM voice_bookings WHERE customer_name = 'Maria Lopez'")).rows[0].n, 0);
+  const msg = (await pool.query("SELECT * FROM voice_messages WHERE caller_name = 'Maria Lopez'")).rows[0];
+  assert.equal(msg.reason, 'live_support');
+  assert.equal(msg.handled_at, null);
+
+  let html = await (await call('/admin', { headers: adminHeaders })).text();
+  const row = html.split('<tr').find((t) => t.includes('Maria Lopez'));
+  assert.ok(row, 'listed on /admin');
+  assert.match(row, /Live support/);
+  assert.match(row, /to call back/);
+  assert.match(row, new RegExp(`/admin/messages/${msg.id}/done`));
+  // Same table as the bookings (there is only one list now)
+  assert.equal(html.split('<table').length - 1, 1);
+
+  const done = await call(`/admin/messages/${msg.id}/done`, { method: 'POST', headers: adminHeaders });
+  assert.equal(done.status, 303);
+  assert.ok((await pool.query('SELECT handled_at FROM voice_messages WHERE id = $1', [msg.id])).rows[0].handled_at);
+  html = await (await call('/admin', { headers: adminHeaders })).text();
+  assert.match(html.split('<tr').find((t) => t.includes('Maria Lopez')), /Undo/);
+
+  await call(`/admin/messages/${msg.id}/reopen`, { method: 'POST', headers: adminHeaders });
+  assert.equal((await pool.query('SELECT handled_at FROM voice_messages WHERE id = $1', [msg.id])).rows[0].handled_at, null);
+
+  // An unknown reason is stored as "other"
+  await tool('/voice/tools/take-message', { caller_name: 'Zed', callback_phone: '7805550188', reason: 'nonsense', message: 'Hi' });
+  assert.equal((await pool.query("SELECT reason FROM voice_messages WHERE caller_name = 'Zed'")).rows[0].reason, 'other');
+});
+
+await test('api: /health, scanners and wrong passwords never touch the database (it would wake up)', async () => {
+  let dbChecks = 0;
+  const app = createApp({ ready: async () => { dbChecks++; }, triggerWorker: () => {} });
+  const req = (url, opts = {}) => inject(app, { url, ...opts });
+  assert.equal((await req('/health')).statusCode, 200);
+  assert.equal((await req('/admin')).statusCode, 401);
+  assert.equal((await req('/admin', { headers: { authorization: 'Basic eDp3cm9uZw==' } })).statusCode, 401);
+  assert.equal((await req('/voice/tools/create-booking', { method: 'POST', payload: base })).statusCode, 401);
+  assert.equal((await req('/admin/messages/1/done', { method: 'POST' })).statusCode, 401);
+  assert.equal(dbChecks, 0);
+  assert.equal((await req('/admin', { headers: adminHeaders })).statusCode, 200);
+  assert.equal(dbChecks, 1);
+});
+
+await test('api: /admin only refreshes itself while the bot is working', async () => {
+  // Everything so far is settled (submitted / messages): no timer on the page
+  let html = await (await call('/admin', { headers: adminHeaders })).text();
+  assert.doesNotMatch(html, /http-equiv="refresh"/);
+  assert.doesNotMatch(html, /location\.reload/);
+  // A booking waiting for the bot: the page refreshes
+  const { rows: [b] } = await pool.query(
+    `INSERT INTO voice_bookings (customer_name, phone, vehicle_make, service, preferred_date, preferred_time, payload_hash)
+     VALUES ('Refresh Test', '+17805550100', 'Ford', 'Oil Change', $1, '11:00', 'refresh-test') RETURNING id`,
+    [base.preferred_date],
+  );
+  try {
+    html = await (await call('/admin', { headers: adminHeaders })).text();
+    assert.match(html, /location\.reload/);
+    // ... but not once it has waited a long time (left for a later run): stop waking the database
+    await pool.query("UPDATE voice_bookings SET updated_at = now() - interval '1 hour' WHERE id = $1", [b.id]);
+    html = await (await call('/admin', { headers: adminHeaders })).text();
+    assert.doesNotMatch(html, /location\.reload/);
+  } finally {
+    await pool.query("UPDATE voice_bookings SET status = 'cancelled' WHERE id = $1", [b.id]);
+  }
 });
 
 await test('api: admin page, screenshot (binary) and "Run bot now"', async () => {
@@ -207,22 +287,34 @@ await test('cron: does nothing when the queue is empty', async () => {
   assert.equal(workerRuns.length, 0);
 });
 
-await test('hosted browser down: the booking goes back to the queue, then to "needs review" (never stuck)', async () => {
+await test('hosted browser down: one bot run retries it itself (no cron needed), then marks it "needs review" (never stuck)', async () => {
   config.browser.wsEndpoint = 'http://127.0.0.1:9'; // nothing listens there
   const r = await tool('/voice/tools/create-booking', { ...base, preferred_time: '15:00', conversation_id: 'n3' });
+  const startsBefore = workerStarts;
   await handleCron(context);
   await settle();
-  let row = await booking(r.json.reference);
-  assert.equal(row.status, 'pending');
-  assert.equal(row.attempts, 1);
-  assert.match(row.last_error, /Couldn't start the ARI bot's browser/);
-  for (let i = 0; i < 2; i++) {
-    await handleCron(context);
-    await settle();
-  }
-  row = await booking(r.json.reference);
+  assert.equal(workerStarts, startsBefore + 1, 'a single background run');
+  const row = await booking(r.json.reference);
   assert.equal(row.status, 'needs_review');
   assert.equal(row.attempts, 3);
+  assert.match(row.last_error, /Couldn't start the ARI bot's browser/);
+});
+
+await test('retry in the same run: a booking that fails once is submitted on the next try', async () => {
+  config.browser.wsEndpoint = 'http://127.0.0.1:9'; // down for the first attempt...
+  const r = await tool('/voice/tools/create-booking', { ...base, preferred_time: '16:00', conversation_id: 'n4' });
+  const run = handleWorker(new Request(SITE + WORKER_PATH, { method: 'POST', headers: { 'x-worker-secret': SECRET } }));
+  // ...and back before the retry (WORKER_RETRY_DELAY_SECONDS=1 here)
+  for (let i = 0; i < 100; i++) {
+    const row = await booking(r.json.reference);
+    if (row.attempts === 1 && row.status === 'pending') break; // first attempt failed, retry pending
+    await sleep(50);
+  }
+  config.browser.wsEndpoint = `http://127.0.0.1:${CDP_PORT}`;
+  await run;
+  const row = await booking(r.json.reference);
+  assert.equal(row.status, 'submitted', row.last_error);
+  assert.equal(row.attempts, 2);
 });
 
 // ── cleanup ──

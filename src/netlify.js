@@ -3,8 +3,12 @@
  * request-sized pieces because Netlify has no always-on process:
  *
  *   api                    Express app (tool endpoints, /admin), one request at a time
- *   ari-worker-background  the ARI bot, up to 15 min; started by api right after a booking
- *   ari-worker-cron        every 5 min: starts the background worker if anything is queued
+ *   ari-worker-background  the ARI bot, up to 15 min; started by api right after a booking.
+ *                          Retries a failed booking itself (WORKER_RETRY_DELAY_SECONDS later).
+ *   ari-worker-cron        twice a day: starts the background worker if anything was left over
+ *
+ * Credits: Netlify Database sleeps after 5 idle minutes and bills every minute it's awake. Each
+ * query wakes it for at least 5 minutes, so nothing here polls it on a timer.
  */
 import fs from 'node:fs';
 import inject from 'light-my-request';
@@ -60,6 +64,7 @@ let siteContext; // Netlify context of the latest request: only its site URL is 
 const starting = new Set(); // background-worker starts Netlify hasn't confirmed yet
 const app = createApp({
   ready: ensureSchema,
+  botSchedule: 'Bot runs right after each call, retries on its own, and checks twice a day for anything left over',
   triggerWorker: () => {
     const job = triggerBackgroundWorker(siteContext).finally(() => starting.delete(job));
     starting.add(job);
@@ -105,7 +110,7 @@ export async function handleWorker(req) {
     // One booking claimed at a time, so nothing is left half-done when the time budget runs out.
     // On Netlify the file isn't on disk (bundled); locally/in tests ARI_FLOW_FILE is read as usual
     const flow = fs.existsSync(config.ari.flowFile) ? undefined : ariFlow;
-    const summary = await runOnce({ deadline, batchSize: 1, flow });
+    const summary = await runOnce({ deadline, batchSize: 1, flow, retryDelayMs: config.worker.retryDelaySeconds * 1000 });
     console.log('[worker] run finished', JSON.stringify(summary));
   } finally {
     await closePool();

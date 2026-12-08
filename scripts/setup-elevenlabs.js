@@ -14,7 +14,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { config, requireEnv, ROOT } from '../src/config.js';
-import { hoursText } from '../src/booking.js';
+import { hoursText, MESSAGE_REASONS } from '../src/booking.js';
 
 const PRINT_ONLY = process.argv.includes('--print');
 const el = config.elevenlabs;
@@ -80,7 +80,8 @@ function messageTool() {
       type: 'webhook',
       name: 'take_message',
       description:
-        'Passes a message to the shop staff, who will call the caller back. Use for anything that is not a booking: wanting a person, prices or quotes, complaints, tows, questions you cannot answer.',
+        'Asks a person at the shop to call the caller back. Use it, never create_booking, when the caller wants live support or a real person ' +
+        '(a manager, the owner, someone at the shop), and for anything else that is not a booking: prices or quotes, complaints, tows, questions you cannot answer.',
       response_timeout_secs: 20,
       api_schema: {
         url: `${config.publicBaseUrl}/voice/tools/take-message`,
@@ -88,12 +89,19 @@ function messageTool() {
         request_headers: secretHeader(),
         request_body_schema: {
           type: 'object',
-          description: 'The message for the shop',
-          required: ['caller_name', 'callback_phone', 'message', 'urgent'],
+          description: 'The call-back request for the shop',
+          required: ['caller_name', 'callback_phone', 'reason', 'message', 'urgent'],
           properties: {
             caller_name: { type: 'string', description: "Caller's name" },
             callback_phone: { type: 'string', description: 'Number to call back, 10 digits' },
-            message: { type: 'string', description: 'Clear summary of what the caller needs, including vehicle if mentioned' },
+            reason: {
+              type: 'string',
+              enum: Object.keys(MESSAGE_REASONS),
+              description:
+                'live_support = wants to talk to a real person (manager, owner, live support, someone at the shop); quote = prices or estimates; ' +
+                'complaint; tow = breakdown or tow; question = something you could not answer; other = anything else',
+            },
+            message: { type: 'string', description: 'Clear summary of what the caller needs, including vehicle if mentioned. For live_support, what it is about if they said.' },
             urgent: { type: 'boolean', description: 'True for breakdowns, tows or safety problems' },
             caller_id: { type: 'string', dynamic_variable: 'system__caller_id' },
             conversation_id: { type: 'string', dynamic_variable: 'system__conversation_id' },

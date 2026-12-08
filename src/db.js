@@ -73,13 +73,24 @@ CREATE TABLE IF NOT EXISTS voice_messages (
 );
 `;
 
+// Added 2026-12-07: why the caller wants a call back (MESSAGE_REASONS in booking.js; live_support =
+// wants a person) and when staff marked it done on /admin.
+const MESSAGE_COLUMNS = `
+ALTER TABLE voice_messages
+  ADD COLUMN IF NOT EXISTS reason     TEXT,
+  ADD COLUMN IF NOT EXISTS handled_at TIMESTAMPTZ;
+`;
+
 /**
- * Creates the tables if they're missing. On Netlify Database they come from the migration in
- * netlify/database/migrations (applied at deploy), so nothing is run there.
+ * Creates the tables and columns that are missing. On Netlify Database they come from the
+ * migrations in netlify/database/migrations (applied at deploy), so nothing is run there.
  */
 export async function migrate() {
   const { rows } = await pool.query(
-    "SELECT to_regclass('voice_bookings') IS NOT NULL AND to_regclass('voice_messages') IS NOT NULL AS ready",
+    `SELECT to_regclass('voice_bookings') IS NOT NULL AND to_regclass('voice_messages') IS NOT NULL AS ready,
+            EXISTS (SELECT 1 FROM pg_attribute
+                     WHERE attrelid = to_regclass('voice_messages') AND attname = 'handled_at' AND NOT attisdropped) AS has_columns`,
   );
   if (!rows[0].ready) await pool.query(SCHEMA);
+  if (!rows[0].has_columns) await pool.query(MESSAGE_COLUMNS);
 }

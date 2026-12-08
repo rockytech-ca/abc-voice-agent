@@ -8,7 +8,7 @@ Caller ──► Twilio number ──► ElevenLabs agent (talks, collects detai
                                    ▼
                         this service (Render) ──► Neon: voice_bookings, voice_messages
                                    │
-             every 5 min + right after each call
+     right after each call (+ a check twice a day on Netlify, every 5 min locally)
                                    ▼
               ARI bot (headless Chrome) opens ABC's ARI booking page,
               picks service → date → time, fills name/phone/vehicle, submits
@@ -18,7 +18,7 @@ Caller ──► Twilio number ──► ElevenLabs agent (talks, collects detai
      If the bot can't do it → status "needs review" + text/webhook alert to the shop with all the details
 ```
 
-The agent can also take a message (quotes, wanting a person, a tow or a complaint). It texts that message to the owner.
+Callers who don't want an appointment get a call-back instead: **live support** (they ask for a person, a manager or the owner), quotes, complaints, tows and questions the agent can't answer. Those never go to ARI. Each one is listed on `/admin` with the bookings (marked **Live support**, **Quote**, and so on) until staff press **Done**, and the owner gets a text. The agent can't transfer calls; a person calls back.
 
 ---
 
@@ -66,7 +66,7 @@ This creates the `create_booking` and `take_message` tools, then the receptionis
 **Call the number.** You'll talk to the agent.
 
 ### 4. Show it off
-Open `https://<your-url>/admin` (any username, password = `ADMIN_TOKEN`). Bookings appear the moment the caller confirms. A few seconds later they flip to **submitted**, or to **dry run** while `ARI_DRY_RUN=true`. Each one has a screenshot of the ARI page the bot filled in. The page refreshes itself every 15 s.
+Open `https://<your-url>/admin` (any username, password = `ADMIN_TOKEN`). Bookings appear the moment the caller confirms. A few seconds later they flip to **submitted**, or to **dry run** while `ARI_DRY_RUN=true`. Each one has a screenshot of the ARI page the bot filled in. Call-back requests (live support etc.) show up in the same list. The page refreshes itself every 15 s only while the bot is working; otherwise press Refresh.
 
 No phone handy? `npm run fake-call` sends the same request the agent would.
 
@@ -79,8 +79,8 @@ Netlify has no always-on server, so the app runs as three functions (`netlify/fu
 | Function | Does |
 |---|---|
 | `api` | `/voice/tools/*`, `/admin`, `/health`: the same Express app as `npm run dev` |
-| `ari-worker-background` | The ARI bot. A background function: up to 15 min. Started right after each booking and by "Run bot now" |
-| `ari-worker-cron` | Every 5 min: if bookings are waiting (new or to retry), starts the bot. Runs on the published production deploy only |
+| `ari-worker-background` | The ARI bot. A background function: up to 15 min. Started right after each booking and by "Run bot now". If a booking fails, it tries again `WORKER_RETRY_DELAY_SECONDS` (60) later in the same run, up to `MAX_ATTEMPTS` |
+| `ari-worker-cron` | Safety net, twice a day (7:30 AM and 1:30 PM Edmonton winter time): if anything was left over, starts the bot. Runs on the published production deploy only |
 
 **Netlify can't run Chromium itself**, so the bot drives a hosted browser: sign up at [Browserless](https://www.browserless.io) (free plan: 1,000 units a month, 2-minute sessions; the bot opens one session per booking) and set `BROWSER_WS_ENDPOINT=wss://production-sfo.browserless.io?token=YOUR_TOKEN`.
 
@@ -89,6 +89,15 @@ Netlify has no always-on server, so the app runs as three functions (`netlify/fu
 3. Set the env vars on the site (*Site configuration → Environment variables*, or `netlify env:import .env`): `DATABASE_URL` (Neon **pooled** string), `AGENT_TOOL_SECRET`, `ADMIN_TOKEN`, `PUBLIC_BASE_URL` (the site's https URL), `BROWSER_WS_ENDPOINT`, `ARI_BOOKING_URL`, `ARI_SERVICES`, `ARI_DRY_RUN`, the `SHOP_*` values, and for owner texts `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN`, `TWILIO_PHONE_NUMBER` + `ALERT_SMS_TO`. The ElevenLabs key is only used by `npm run setup:agent` on your PC, so it doesn't need to be there.
 4. `netlify deploy --prod`. Check `https://<site>/health` says `{"ok":true}`.
 5. On your PC, with `PUBLIC_BASE_URL` set to the site URL in `.env`: `npm run setup:agent`, so the agent's tools point at Netlify.
+
+**Keeping Netlify credits down.** The database is what costs the most. Netlify Database bills 10 credits for every hour it's awake, and it only goes to sleep after 5 minutes with no queries. So anything that touches it every few minutes keeps it awake all month, about 7,200 credits. That's why:
+- the cron runs twice a day, not every 5 minutes (each run costs about 1 credit);
+- the bot retries a failed booking itself, a minute later, instead of waiting for the cron;
+- `/admin` only refreshes itself while the bot is working, and only while the tab is showing. Don't leave a page open that reloads it on a timer;
+- `/health`, bots and anyone without the password never touch the database;
+- in the Netlify Database settings, keep *Sleep on inactivity* at **After 5 minutes** (not Always on);
+- each production deploy costs 15 credits. Test with `netlify deploy` (a draft URL, free) and run `netlify deploy --prod` only when you're done.
+Check *Usage* in the Netlify team settings a day after deploying: database compute should be close to zero on days without calls.
 
 Notes: the tables are created on the first request. To change the bot's steps, edit `ari-flow.json` and redeploy (it's bundled into the function). Function logs are under *Logs → Functions* in Netlify. `npm run test:netlify` runs the three functions locally against the stand-in ARI widget (needs `TEST_DATABASE_URL` and a Chromium, like `npm test`).
 
@@ -106,7 +115,7 @@ ARI has no public booking API, so the bot uses ABC's **ARI booking page** the wa
 
 How it behaves:
 - **Time already taken:** it books the closest open slot that day (within `ARI_MAX_SHIFT_MINUTES`, default 2 h) and puts the requested time in the notes. Set `ARI_SLOT_FALLBACK=fail` to flag it for staff instead.
-- **Anything goes wrong** (ARI changed its page, a CAPTCHA, the day is full): it retries on the next run. After `MAX_ATTEMPTS` the booking becomes **needs review**, and the shop gets a text (`ALERT_SMS_TO`) or webhook (`ALERT_WEBHOOK_URL`) with every detail so they can enter it by hand. A booking is never silently lost.
+- **Anything goes wrong** (ARI changed its page, a CAPTCHA, the day is full): it retries (on Netlify a minute later in the same run; locally on the next 5-minute run). After `MAX_ATTEMPTS` the booking becomes **needs review**, and the shop gets a text (`ALERT_SMS_TO`) or webhook (`ALERT_WEBHOOK_URL`) with every detail so they can enter it by hand. A booking is never silently lost.
 - ARI bookings are **requests** by default, and the shop confirms them as usual. The agent says exactly that to callers.
 
 ---

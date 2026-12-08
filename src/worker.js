@@ -15,12 +15,17 @@ function staffSummary(row) {
   return `${row.customer_name} ${row.phone} | ${row.service} | ${vehicle} | asked for ${formatDateLong(dateOf(row))} ${formatTime12(row.preferred_time)}${row.notes ? ` | ${row.notes}` : ''}`;
 }
 
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
 /**
  * Process every pending booking once. Safe to call often; overlapping calls are merged.
  * deadline (ms timestamp): stop picking up new bookings after it (serverless time limits).
  * flow: ARI steps to use instead of reading ARI_FLOW_FILE.
+ * retryDelayMs: when set, bookings that failed are tried again after this pause, in this same run,
+ *   until they succeed, run out of MAX_ATTEMPTS or the deadline is near (serverless: nothing sweeps
+ *   the queue every few minutes). 0 = leave them for the next run.
  */
-export async function runOnce({ deadline = Infinity, batchSize = config.worker.batchSize, flow } = {}) {
+export async function runOnce({ deadline = Infinity, batchSize = config.worker.batchSize, flow, retryDelayMs = 0 } = {}) {
   if (running) {
     rerun = true;
     return { skipped: true };
@@ -35,9 +40,11 @@ export async function runOnce({ deadline = Infinity, batchSize = config.worker.b
       await pool.query(
         `UPDATE voice_bookings SET status = 'pending', locked_at = NULL, updated_at = now() WHERE ${STALE_LOCK_SQL}`,
       );
-      const seen = []; // a booking that fails is retried on the next run, not straight away
+      let seen = []; // a booking that fails is retried on the next pass, not straight away
+      let retryingBefore = summary.retrying;
+      let browserDown = false;
       while (Date.now() < deadline) {
-        const { rows } = await pool.query(
+        const { rows } = browserDown ? { rows: [] } : await pool.query(
           `UPDATE voice_bookings
               SET status = 'processing', locked_at = now(), attempts = attempts + 1, updated_at = now()
             WHERE id IN (SELECT id FROM voice_bookings
@@ -46,9 +53,18 @@ export async function runOnce({ deadline = Infinity, batchSize = config.worker.b
           RETURNING *`,
           [batchSize, seen],
         );
-        if (!rows.length) break;
+        if (!rows.length) {
+          // End of a pass. What failed in it and has attempts left gets another go after a pause.
+          if (!retryDelayMs || summary.retrying === retryingBefore || Date.now() + retryDelayMs >= deadline) break;
+          console.log(`[worker] trying the failed booking(s) again in ${Math.round(retryDelayMs / 1000)} s`);
+          await sleep(retryDelayMs);
+          seen = [];
+          retryingBefore = summary.retrying;
+          browserDown = false;
+          continue;
+        }
+        seen.push(...rows.map((r) => r.id));
         for (const [i, row] of rows.entries()) {
-          seen.push(row.id);
           try {
             browser ??= await launchBrowser();
           } catch (err) {
@@ -59,7 +75,9 @@ export async function runOnce({ deadline = Infinity, batchSize = config.worker.b
               summary.processed++;
               await recordFailure(r, err, summary);
             }
-            throw err;
+            if (!retryDelayMs) throw err;
+            browserDown = true; // end this pass; the pause gives the browser time to come back
+            break;
           }
           summary.processed++;
           await processOne(browser, row, summary, flow);

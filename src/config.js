@@ -97,6 +97,9 @@ export const config = {
     processImmediately: bool('PROCESS_IMMEDIATELY', true),
     maxAttempts: Math.max(1, int('MAX_ATTEMPTS', 3)),
     batchSize: Math.max(1, int('WORKER_BATCH_SIZE', 5)),
+    // Netlify: a booking that fails is tried again this long after, in the same bot run (0 = leave it
+    // for the next run). There's no 5-minute sweep there: it kept the database awake all day.
+    retryDelaySeconds: Math.max(0, int('WORKER_RETRY_DELAY_SECONDS', 60)),
   },
 
   browser: {

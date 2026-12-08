@@ -194,11 +194,22 @@ await test('books next month (calendar page turn) with an unknown service going 
 });
 
 await test('take_message stores the message', async () => {
-  const r = await tool('/voice/tools/take-message', { caller_name: 'Bob', callback_phone: '7805550111', message: 'Wants a quote on a bumper', urgent: false });
+  const r = await tool('/voice/tools/take-message', { caller_name: 'Bob', callback_phone: '7805550111', message: 'Wants a quote on a bumper', reason: 'quote', urgent: false });
   assert.equal(r.json.ok, true);
   const { rows } = await pool.query('SELECT * FROM voice_messages');
   assert.equal(rows.length, 1);
   assert.equal(rows[0].phone, '+17805550111');
+  assert.equal(rows[0].reason, 'quote');
+});
+
+await test('live support request: saved as a call-back, not a booking', async () => {
+  const before = mock.submissions.length;
+  const r = await tool('/voice/tools/take-message', { caller_name: 'Maria', callback_phone: '7805550177', message: 'Wants the manager', reason: 'live_support', urgent: false });
+  assert.equal(r.json.ok, true);
+  const { rows } = await pool.query("SELECT reason FROM voice_messages WHERE caller_name = 'Maria'");
+  assert.equal(rows[0].reason, 'live_support');
+  await sleep(1000);
+  assert.equal(mock.submissions.length, before, 'nothing sent to ARI');
 });
 
 await test('admin page needs the password and lists bookings', async () => {
@@ -208,6 +219,7 @@ await test('admin page needs the password and lists bookings', async () => {
   const html = await res.text();
   assert.ok(html.includes(firstRef));
   assert.ok(html.includes('Wants a quote on a bumper'));
+  assert.ok(html.includes('Live support') && html.includes('Wants the manager'));
   const shot = await fetch(`${BASE}/admin/bookings/1/screenshot`, { headers: { Authorization: `Basic ${Buffer.from(`x:${ADMIN}`).toString('base64')}` } });
   assert.equal(shot.headers.get('content-type'), 'image/jpeg');
 });
@@ -235,6 +247,8 @@ await test('setup script builds valid ElevenLabs requests (--print, no network)'
   assert.match(out.stdout, /POST \/v1\/convai\/tools/);
   assert.match(out.stdout, /POST \/v1\/convai\/agents\/create/);
   assert.match(out.stdout, /"dynamic_variable": "system__caller_id"/);
+  assert.match(out.stdout, /"live_support"/);
+  assert.match(out.stdout, /reason \\"live_support\\"/, 'prompt tells the agent when to use it');
   assert.match(out.stdout, /Monday to Friday, 8:00 AM to 5:00 PM/);
   assert.doesNotMatch(out.stdout, /\[\[/);
 });

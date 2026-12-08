@@ -117,6 +117,19 @@ export function formatPhone(digits, style = config.ari.phoneFormat) {
 
 const clean = (v, max) => String(v ?? '').replace(/\s+/g, ' ').trim().slice(0, max);
 
+/**
+ * take_message "reason" values (what the agent may send) -> the label staff see on /admin and in the text.
+ * live_support = the caller asked for a real person (manager, owner, someone at the shop).
+ */
+export const MESSAGE_REASONS = {
+  live_support: 'Live support',
+  quote: 'Quote',
+  complaint: 'Complaint',
+  tow: 'Tow / breakdown',
+  question: 'Question',
+  other: 'Message',
+};
+
 // ── validation of what the voice agent sends ──
 
 /**
