@@ -160,7 +160,9 @@ function agentBody(toolIds) {
         },
       },
       ...(el.voiceId ? { tts: { voice_id: el.voiceId } } : {}),
-      conversation: { max_duration_seconds: 600 },
+      // Credits: calls are billed per minute, so cap them and don't pay for dead air
+      conversation: { max_duration_seconds: el.maxCallSeconds },
+      turn: { silence_end_call_timeout: el.silenceHangupSeconds },
     },
   };
 }

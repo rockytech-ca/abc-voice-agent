@@ -51,7 +51,11 @@ export const config = {
     apiBase: str('ELEVENLABS_API_BASE', 'https://api.elevenlabs.io'),
     apiKey: str('ELEVENLABS_API_KEY'),
     voiceId: str('ELEVENLABS_VOICE_ID'),
-    llm: str('ELEVENLABS_LLM', 'gemini-2.5-flash'),
+    // The cheapest model that still handles the booking tools well. ElevenLabs bills old ones as their
+    // successor (gemini-2.5-flash ran as the ~5x pricier gemini-3.5-flash), so use a current one.
+    llm: str('ELEVENLABS_LLM', 'gemini-3.5-flash-lite'),
+    maxCallSeconds: int('ELEVENLABS_MAX_CALL_SECONDS', 300),
+    silenceHangupSeconds: int('ELEVENLABS_SILENCE_HANGUP_SECONDS', 30),
     agentId: str('ELEVENLABS_AGENT_ID'),
     bookingToolId: str('ELEVENLABS_BOOKING_TOOL_ID'),
     messageToolId: str('ELEVENLABS_MESSAGE_TOOL_ID'),
