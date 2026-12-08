@@ -8,7 +8,7 @@
 import fs from 'node:fs';
 import { chromium } from 'playwright';
 import { config } from './config.js';
-import { buildAriContext, MONTH_NAMES, toMinutes } from './booking.js';
+import { ariDateFields, buildAriContext, callbackDates, MONTH_NAMES, toMinutes } from './booking.js';
 
 export class BotError extends Error {
   constructor(message, { retryable = true } = {}) {
@@ -245,7 +245,8 @@ async function selectTime(scope, step, ctx) {
   }
   if (!open.length) throw new BotError(`ARI shows no open times on ${ctx.date_long}`, { retryable: false });
 
-  let pick = open.find((s) => s.mins === want);
+  // A call-back request isn't a real appointment: it takes the day's first open time
+  let pick = ctx.is_callback ? [...open].sort((a, b) => a.mins - b.mins)[0] : open.find((s) => s.mins === want);
   if (!pick) {
     if (config.ari.slotFallback !== 'nearest') {
       throw new BotError(`${ctx.time_12h} is taken on ${ctx.date_long}`, { retryable: false });
@@ -260,6 +261,27 @@ async function selectTime(scope, step, ctx) {
   }
   await pick.el.click();
   return pick.text;
+}
+
+/**
+ * Call-back requests: the first open slot on ARI's calendar, today or one of the next open days.
+ * A day that's closed or full moves on to the next one. Returns e.g. "Monday, December 7, 2026, 8:00 AM".
+ */
+async function selectFirstOpenSlot(scope, dateStep, timeStep, ctx) {
+  const dates = callbackDates();
+  for (const date of dates) {
+    Object.assign(ctx, ariDateFields(date));
+    try {
+      await selectDate(scope, dateStep, ctx);
+      if (dateStep.afterMs !== 0) await sleep(dateStep.afterMs ?? 800);
+      const slot = await selectTime(scope, timeStep, ctx);
+      return `${ctx.date_long}, ${slot}`;
+    } catch (err) {
+      if (err instanceof BotError && /isn't open for booking|no open times|No time slots showed up/.test(err.message)) continue;
+      throw err;
+    }
+  }
+  throw new BotError(`ARI has no open time in the next ${dates.length} open days to put the call-back request in`, { retryable: false });
 }
 
 async function assertNoCaptcha(page) {
@@ -373,10 +395,17 @@ export async function submitBookingToAri(browser, row, { flow = loadFlow(), dryR
             break;
           }
           case 'selectDate':
+            if (ctx.is_callback) {
+              // Day and time together: a full day means going back to the calendar for the next one
+              const timeStep = flow.steps.slice(i + 1).find((s) => s.action === 'selectTime') ?? {};
+              bookedSlot = await selectFirstOpenSlot(scope, step, timeStep, ctx);
+              break;
+            }
             await selectDate(scope, step, ctx);
             if (step.afterMs !== 0) await sleep(step.afterMs ?? 800);
             break;
           case 'selectTime':
+            if (ctx.is_callback && bookedSlot) break; // already picked with the day
             bookedSlot = await selectTime(scope, step, ctx);
             break;
           case 'submit': {

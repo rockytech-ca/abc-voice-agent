@@ -171,7 +171,7 @@ await test('api: take_message', async () => {
   assert.equal(rows[0].reason, 'other', 'no reason (agent set up before this change) -> other');
 });
 
-await test('api: live support request is listed with the bookings, never sent to ARI, and can be marked done', async () => {
+await test('api: live support request without a vehicle: listed with the bookings, not in ARI, can be marked done', async () => {
   const submissionsBefore = mock.submissions.length;
   const r = await tool('/voice/tools/take-message', {
     caller_name: 'Maria Lopez', callback_phone: '7805550177', reason: 'live_support', urgent: false,
@@ -204,9 +204,55 @@ await test('api: live support request is listed with the bookings, never sent to
   await call(`/admin/messages/${msg.id}/reopen`, { method: 'POST', headers: adminHeaders });
   assert.equal((await pool.query('SELECT handled_at FROM voice_messages WHERE id = $1', [msg.id])).rows[0].handled_at, null);
 
+  assert.match(html.split('<tr').find((t) => t.includes('Maria Lopez')), /not in ARI/);
+
   // An unknown reason is stored as "other"
   await tool('/voice/tools/take-message', { caller_name: 'Zed', callback_phone: '7805550188', reason: 'nonsense', message: 'Hi' });
   assert.equal((await pool.query("SELECT reason FROM voice_messages WHERE caller_name = 'Zed'")).rows[0].reason, 'other');
+});
+
+await test('api: a call-back with a vehicle also goes in ARI, marked "not an appointment", in the first open slot', async () => {
+  const { callbackDates } = await import('../src/booking.js');
+  const [first, second] = callbackDates();
+  mock.fullDates.push(first); // first open day is fully booked -> the bot moves to the next one
+  const submissionsBefore = mock.submissions.length;
+  const msg = {
+    caller_name: 'Tom Reed', callback_phone: '7805550199', reason: 'live_support', urgent: false,
+    message: 'Wants an update on his truck that is in for brakes', vehicle_year: 2016, vehicle_make: 'Ram', vehicle_model: '1500',
+    conversation_id: 'cb1',
+  };
+  const r = await tool('/voice/tools/take-message', msg);
+  assert.equal(r.json.ok, true);
+  assert.match(r.json.message, /call them back/, 'the caller is told about a call back, not an appointment');
+  await settle();
+
+  assert.equal(mock.submissions.length, submissionsBefore + 1);
+  const sub = mock.submissions.at(-1);
+  assert.equal(sub.date, second);
+  assert.equal(sub.time, '8:00 AM', 'first open time of the day');
+  assert.equal(sub.name, 'Tom Reed');
+  assert.equal(sub.make, 'Ram');
+  assert.match(sub.notes, /^CALL-BACK REQUEST, NOT AN APPOINTMENT\. Please call Tom Reed at 780-555-0199\. Live support: Wants an update on his truck/);
+
+  const cb = (await pool.query("SELECT b.* FROM voice_bookings b JOIN voice_messages m ON m.id = b.message_id WHERE m.caller_name = 'Tom Reed'")).rows[0];
+  assert.equal(cb.kind, 'callback');
+  assert.equal(cb.status, 'submitted', cb.last_error);
+  assert.match(cb.booked_slot, /8:00 AM/);
+
+  // /admin: one row for it (the message, with its ARI status), not a second "booking" row
+  const html = await (await call('/admin', { headers: adminHeaders })).text();
+  const rowsWithIt = html.split('<tr').filter((t) => t.includes(cb.reference));
+  assert.equal(rowsWithIt.length, 1);
+  assert.match(rowsWithIt[0], /MSG-/);
+  assert.match(rowsWithIt[0], /submitted/);
+  assert.match(rowsWithIt[0], /screenshot/);
+
+  // The agent sends the same message again in the same call: nothing new is saved or put in ARI
+  await tool('/voice/tools/take-message', msg);
+  await settle();
+  assert.equal((await pool.query("SELECT count(*)::int AS n FROM voice_messages WHERE caller_name = 'Tom Reed'")).rows[0].n, 1);
+  assert.equal(mock.submissions.length, submissionsBefore + 1);
+  mock.fullDates.length = 0;
 });
 
 await test('api: /health, scanners and wrong passwords never touch the database (it would wake up)', async () => {

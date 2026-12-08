@@ -2,7 +2,9 @@ import crypto from 'node:crypto';
 import express from 'express';
 import { config } from './config.js';
 import { pool } from './db.js';
-import { formatDateLong, formatTime12, MESSAGE_REASONS, normalizePhone, validateBooking } from './booking.js';
+import {
+  callbackNotes, formatDateLong, formatTime12, MESSAGE_REASONS, normalizePhone, nowInZone, validateBooking, vehicleFrom,
+} from './booking.js';
 import { sendAlert } from './alerts.js';
 
 export const safeEqual = (a, b) => {
@@ -101,7 +103,8 @@ export function createApp({ triggerWorker = runBotInProcess, ready, botSchedule 
   });
 
   // ── Tool: take_message (live support / wants a person, and anything else that isn't a booking) ──
-  // Never goes to ARI: it's listed on /admin with the bookings, and staff get a text.
+  // Listed on /admin with the bookings and texted to the owner. With ARI_CALLBACKS the bot also puts it
+  // in ARI, in the first open slot, as a request marked "call-back request, not an appointment".
   app.post('/voice/tools/take-message', agentAuth, db, async (req, res) => {
     const b = req.body ?? {};
     const message = String(b.message ?? '').trim().slice(0, 2000);
@@ -110,39 +113,72 @@ export function createApp({ triggerWorker = runBotInProcess, ready, botSchedule 
     const name = String(b.caller_name ?? '').trim().slice(0, 100) || null;
     const urgent = b.urgent === true || b.urgent === 'true';
     const reason = Object.hasOwn(MESSAGE_REASONS, b.reason) ? b.reason : 'other';
+    const conversationId = String(b.conversation_id ?? '').trim().slice(0, 100) || null;
+    const liveSupport = reason === 'live_support';
+    const reply = {
+      ok: true,
+      message: liveSupport
+        ? 'Saved. Tell the caller a person from the shop will call them back as soon as they can.'
+        : 'Message saved. Tell the caller someone from the shop will call them back.',
+    };
+
+    // The agent may send the same message twice in one call (a retry): save, text and enter it once
+    if (conversationId) {
+      const dup = await pool.query('SELECT 1 FROM voice_messages WHERE conversation_id = $1 AND message = $2', [conversationId, message]);
+      if (dup.rows.length) return res.json(reply);
+    }
     const { rows } = await pool.query(
       `INSERT INTO voice_messages (caller_name, phone, message, urgent, reason, caller_id, conversation_id)
        VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING id`,
-      [name, phone?.e164 ?? null, message, urgent, reason, b.caller_id || null, b.conversation_id || null],
+      [name, phone?.e164 ?? null, message, urgent, reason, b.caller_id || null, conversationId],
     );
+    const id = rows[0].id;
+
+    // ARI needs a phone number and a vehicle make; without them it stays on /admin and in the text only
+    const vehicle = vehicleFrom(b);
+    if (config.ari.callbacks && phone && vehicle.vehicle_make) {
+      const local = nowInZone(config.shop.timezone);
+      await pool.query(
+        `INSERT INTO voice_bookings (kind, message_id, customer_name, phone, vehicle_year, vehicle_make, vehicle_model,
+                                     service, preferred_date, preferred_time, notes, caller_id, conversation_id, payload_hash)
+         VALUES ('callback', $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)`,
+        [
+          id, name ?? 'Phone caller', phone.e164, vehicle.vehicle_year, vehicle.vehicle_make, vehicle.vehicle_model,
+          config.shop.fallbackService, local.date, new Date(local.localMs).toISOString().slice(11, 16),
+          callbackNotes({ reason, message, urgent }), b.caller_id || null, conversationId, `callback:${id}`,
+        ],
+      );
+      if (config.worker.processImmediately) startBot();
+    }
+
     const who = `${name ?? 'caller'} (${phone?.e164 ?? 'no number'})`;
-    const liveSupport = reason === 'live_support';
     const sent = await sendAlert(
       `${urgent ? 'URGENT ' : ''}` +
         (liveSupport
           ? `LIVE SUPPORT: ${who} wants to talk to someone at ${config.shop.name}, please call back. ${message}`
           : `Phone message for ${config.shop.name}${reason === 'other' ? '' : ` (${MESSAGE_REASONS[reason].toLowerCase()})`} from ${who}: ${message}`),
-      { type: 'voice_message', id: rows[0].id, reason },
+      { type: 'voice_message', id, reason },
     );
-    if (sent) await pool.query('UPDATE voice_messages SET alerted = true WHERE id = $1', [rows[0].id]);
-    console.log(`[tool] message ${rows[0].id} (${reason}${urgent ? ', urgent' : ''}): ${who}`);
-    res.json({
-      ok: true,
-      message: liveSupport
-        ? 'Saved. Tell the caller a person from the shop will call them back as soon as they can.'
-        : 'Message saved. Tell the caller someone from the shop will call them back.',
-    });
+    if (sent) await pool.query('UPDATE voice_messages SET alerted = true WHERE id = $1', [id]);
+    console.log(`[tool] message ${id} (${reason}${urgent ? ', urgent' : ''}): ${who}`);
+    res.json(reply);
   });
 
-  // ── Admin page: bookings (pushed into ARI by the bot) and call-back requests, in one list ──
+  // ── Admin page: bookings and call-back requests in one list (the bot puts both in ARI) ──
   app.get('/admin', adminAuth, db, async (_req, res) => {
     const bookings = (await pool.query(
-      `SELECT id, reference, status, customer_name, phone, email, vehicle_year, vehicle_make, vehicle_model,
+      `SELECT id, reference, kind, status, customer_name, phone, email, vehicle_year, vehicle_make, vehicle_model,
               service, to_char(preferred_date, 'YYYY-MM-DD') AS preferred_date, preferred_time, notes,
               booked_slot, attempts, last_error, screenshot IS NOT NULL AS has_shot, created_at, updated_at
          FROM voice_bookings ORDER BY created_at DESC LIMIT 100`,
     )).rows;
-    const messages = (await pool.query('SELECT * FROM voice_messages ORDER BY created_at DESC LIMIT 100')).rows;
+    // Each message with its ARI copy (kind 'callback'), if it has one
+    const messages = (await pool.query(
+      `SELECT m.*, b.id AS ari_id, b.reference AS ari_ref, b.status AS ari_status, b.booked_slot AS ari_slot,
+              b.attempts AS ari_attempts, b.last_error AS ari_error, b.screenshot IS NOT NULL AS ari_shot
+         FROM voice_messages m LEFT JOIN voice_bookings b ON b.message_id = m.id
+        ORDER BY m.created_at DESC LIMIT 100`,
+    )).rows;
     const fmt = (d) => new Date(d).toLocaleString('en-CA', { timeZone: config.shop.timezone, dateStyle: 'medium', timeStyle: 'short' });
     const badge = { pending: '#8a6d00', processing: '#1f5fbf', submitted: '#1d7a3a', dry_run: '#5b4bb7', needs_review: '#b3261e', cancelled: '#666' };
     const botWorking = bookings.some(
@@ -160,21 +196,29 @@ export function createApp({ triggerWorker = runBotInProcess, ready, botSchedule 
    ${['needs_review', 'dry_run', 'pending'].includes(b.status) ? `<form method="post" action="/admin/bookings/${b.id}/retry"><button>Retry</button></form>` : ''}
    ${b.status !== 'submitted' && b.status !== 'cancelled' ? `<form method="post" action="/admin/bookings/${b.id}/cancel"><button>Cancel</button></form>` : ''}</td>
 </tr>`;
-    // A call-back request: not an appointment, never sent to ARI. Staff call back, then press Done.
+    // A call-back request: not an appointment. Staff call back, then press Done. Its ARI copy (a request
+    // marked "call-back, not an appointment") is shown here, not as a booking row of its own.
     const messageRow = (m) => {
       const label = MESSAGE_REASONS[m.reason] ?? MESSAGE_REASONS.other;
+      const ari = m.ari_id
+        ? `<br><small>ARI ${esc(m.ari_ref)}:</small> <span class="b" style="background:${badge[m.ari_status] ?? '#666'}">${esc(m.ari_status.replace('_', ' '))}</span>
+   ${m.ari_slot ? `<br><small>ARI slot: ${esc(m.ari_slot)}</small>` : ''}<br><small>tries: ${m.ari_attempts}</small>
+   ${m.ari_error ? `<div class="err">${esc(m.ari_error)}</div>` : ''}`
+        : `<br><small>not in ARI (${config.ari.callbacks ? 'needs a phone number and a vehicle' : 'ARI_CALLBACKS is off'})</small>`;
       return `<tr class="${m.handled_at ? 'done' : 'msg'}">
  <td>MSG-${m.id}</td><td>${esc(fmt(m.created_at))}</td>
  <td>${esc(m.caller_name ?? '')}<br>${esc(m.phone ?? '')}</td>
  <td><b>${esc(label)}</b><br>${esc(m.message)}</td>
  <td>Call back${m.urgent ? '<br><b class="urgent">URGENT</b>' : ''}</td>
  <td><span class="b" style="background:${m.handled_at ? '#666' : m.reason === 'live_support' ? '#c25e00' : '#8a6d00'}">${m.handled_at ? 'done' : 'to call back'}</span>
-   ${m.handled_at ? `<br><small>${esc(fmt(m.handled_at))}</small>` : ''}</td>
- <td><form method="post" action="/admin/messages/${m.id}/${m.handled_at ? 'reopen' : 'done'}"><button>${m.handled_at ? 'Undo' : 'Done'}</button></form></td>
+   ${m.handled_at ? `<br><small>${esc(fmt(m.handled_at))}</small>` : ''}${ari}</td>
+ <td><form method="post" action="/admin/messages/${m.id}/${m.handled_at ? 'reopen' : 'done'}"><button>${m.handled_at ? 'Undo' : 'Done'}</button></form>
+   ${m.ari_shot ? `<br><a href="/admin/bookings/${m.ari_id}/screenshot" target="_blank">screenshot</a>` : ''}
+   ${['needs_review', 'dry_run', 'pending'].includes(m.ari_status) ? `<br><form method="post" action="/admin/bookings/${m.ari_id}/retry"><button>Retry ARI</button></form>` : ''}</td>
 </tr>`;
     };
     const rows = [
-      ...bookings.map((b) => ({ at: new Date(b.created_at), html: bookingRow(b) })),
+      ...bookings.filter((b) => b.kind !== 'callback').map((b) => ({ at: new Date(b.created_at), html: bookingRow(b) })),
       ...messages.map((m) => ({ at: new Date(m.created_at), html: messageRow(m) })),
     ].sort((a, b) => b.at - a.at);
 

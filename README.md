@@ -18,7 +18,10 @@ Caller ──► Twilio number ──► ElevenLabs agent (talks, collects detai
      If the bot can't do it → status "needs review" + text/webhook alert to the shop with all the details
 ```
 
-Callers who don't want an appointment get a call-back instead: **live support** (they ask for a person, a manager or the owner), quotes, complaints, tows and questions the agent can't answer. Those never go to ARI. Each one is listed on `/admin` with the bookings (marked **Live support**, **Quote**, and so on) until staff press **Done**, and the owner gets a text. The agent can't transfer calls; a person calls back.
+Callers who don't want an appointment get a call-back instead: **live support** (they ask for a person, a manager or the owner), quotes, complaints, tows, questions the agent can't answer, or just a message about their vehicle. The agent can't transfer calls; a person calls back. Each call-back:
+- is texted to the owner during the call;
+- is listed on `/admin` with the bookings (marked **Live support**, **Quote**, and so on) until staff press **Done**;
+- goes in **ARI too**, as a booking request in the first open slot (today, or the next open day). Its *Reason for Appointment* starts with **"CALL-BACK REQUEST, NOT AN APPOINTMENT. Please call Jane Smith at 780-555-0123."** and then the message, so staff see it with their other requests. Decline or delete it in ARI once you've called back. ARI needs a phone number and a vehicle, so the agent asks which vehicle it's about; a call-back with no vehicle stays on `/admin` and in the text only. `ARI_CALLBACKS=false` turns this off.
 
 ---
 

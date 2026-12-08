@@ -11,6 +11,7 @@ import http from 'node:http';
 
 export function startMockAri({ sitePort = 4101, widgetPort = 4102 } = {}) {
   const submissions = [];
+  const fullDates = []; // YYYY-MM-DD days where every time slot is taken (tests push to it)
 
   const widgetHtml = (variant) => `<!doctype html><html><head><meta charset="utf-8"><title>Book</title>
 <style>body{font-family:sans-serif;padding:16px} .svc,.day,.slot{margin:4px;padding:8px;border:1px solid #ccc;cursor:pointer;display:inline-block}
@@ -35,7 +36,7 @@ export function startMockAri({ sitePort = 4101, widgetPort = 4102 } = {}) {
   <button id="book">Book Appointment</button></div>
 <div id="done" class="hidden"><h2>Thank you! Your booking request has been received.</h2></div>
 <script>
-const VARIANT=${JSON.stringify(variant)}; const M=['January','February','March','April','May','June','July','August','September','October','November','December'];
+const VARIANT=${JSON.stringify(variant)}; const FULL=${JSON.stringify(fullDates)}; const M=['January','February','March','April','May','June','July','August','September','October','November','December'];
 const D=['Sunday','Monday','Tuesday','Wednesday','Thursday','Friday','Saturday'];
 const st={}; let view=new Date(); view.setDate(1);
 const show=id=>{for(const s of ['s0','s1','s2','s3','done'])document.getElementById(s).classList.toggle('hidden',s!==id)};
@@ -53,7 +54,7 @@ function cal(){month.textContent=M[view.getMonth()]+' '+view.getFullYear();days.
 next.onclick=()=>{view.setMonth(view.getMonth()+1);cal()}; prev.onclick=()=>{view.setMonth(view.getMonth()-1);cal()};
 function slots(){slotsEl().innerHTML='';for(let m=8*60;m<17*60;m+=30){const h=Math.floor(m/60),mm=m%60;
   const t=((h%12)||12)+':'+pad(mm)+' '+(h<12?'AM':'PM');const b=document.createElement('button');b.className='slot';b.textContent=t;
-  if(t==='10:00 AM')b.disabled=true; b.onclick=()=>{st.time=t;toDetails.disabled=false};slotsEl().appendChild(b);}}
+  if(t==='10:00 AM'||FULL.includes(st.date))b.disabled=true; b.onclick=()=>{st.time=t;toDetails.disabled=false};slotsEl().appendChild(b);}}
 const slotsEl=()=>document.getElementById('slots');
 toDetails.onclick=()=>show('s3');
 p.addEventListener('input',()=>{const d=p.value.replace(/\\D/g,'').slice(0,10);p.value=d.length>6?'('+d.slice(0,3)+') '+d.slice(3,6)+'-'+d.slice(6):d});
@@ -97,6 +98,7 @@ book.onclick=async()=>{if(!n.value||!p.value||!mk.value){alert('missing');return
     new Promise((r) => site.listen(sitePort, r)),
   ]).then(() => ({
     submissions,
+    fullDates,
     close: () => Promise.all([new Promise((r) => widget.close(r)), new Promise((r) => site.close(r))]),
   }));
 }

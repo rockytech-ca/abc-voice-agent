@@ -84,6 +84,9 @@ export const config = {
     bookingUrl: str('ARI_BOOKING_URL'),
     iframeSelector: str('ARI_IFRAME_SELECTOR'),
     dryRun: bool('ARI_DRY_RUN', true),
+    // Also put call-back requests (live support and other messages) in ARI, in the first open slot,
+    // marked "call-back request, not an appointment". They need a phone number and a vehicle make.
+    callbacks: bool('ARI_CALLBACKS', true),
     slotFallback: str('ARI_SLOT_FALLBACK', 'nearest'),
     maxShiftMinutes: int('ARI_MAX_SHIFT_MINUTES', 120),
     phoneFormat: str('ARI_PHONE_FORMAT', 'digits'),

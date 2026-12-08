@@ -132,6 +132,36 @@ export const MESSAGE_REASONS = {
 
 // ── validation of what the voice agent sends ──
 
+/** vehicle_year / vehicle_make / vehicle_model from a tool call, cleaned. Make is '' when not given. */
+export function vehicleFrom(body) {
+  const vehicle_make = clean(body.vehicle_make, 50);
+  const vehicle_model = clean(body.vehicle_model, 50) || null;
+  let vehicle_year = Number.parseInt(body.vehicle_year, 10);
+  const maxYear = new Date().getFullYear() + 2;
+  if (!Number.isFinite(vehicle_year) || vehicle_year < 1950 || vehicle_year > maxYear) vehicle_year = null;
+  return { vehicle_year, vehicle_make, vehicle_model };
+}
+
+/** What a call-back request says about itself in ARI (after "CALL-BACK REQUEST, NOT AN APPOINTMENT"). */
+export function callbackNotes({ reason, message, urgent }) {
+  const label = MESSAGE_REASONS[reason] ?? MESSAGE_REASONS.other;
+  return `${urgent ? 'URGENT. ' : ''}${label}: ${clean(message, 1000)}`;
+}
+
+/**
+ * Days a call-back request can go in ARI: today first, then the next open days (shop-local),
+ * so it lands on the calendar as soon as possible. The bot takes the first one ARI has a free slot on.
+ */
+export function callbackDates({ shop = config.shop, now = new Date(), count = 10 } = {}) {
+  const [y, m, d] = nowInZone(shop.timezone, now).date.split('-').map(Number);
+  const dates = [];
+  for (let i = 0; dates.length < count && i < 31; i++) {
+    const date = new Date(Date.UTC(y, m - 1, d + i)).toISOString().slice(0, 10);
+    if (shop.openDays.includes(weekday(date))) dates.push(date);
+  }
+  return dates;
+}
+
 /**
  * Validates the create_booking tool payload.
  * Returns { errors: string[], value } — errors are written so the voice agent can read them to the caller.
@@ -146,12 +176,8 @@ export function validateBooking(body, { shop = config.shop, now = new Date() } =
   const phone = normalizePhone(body.callback_phone) || normalizePhone(body.caller_id);
   if (!phone) errors.push('I need a 10-digit callback phone number.');
 
-  const vehicle_make = clean(body.vehicle_make, 50);
+  const { vehicle_year, vehicle_make, vehicle_model } = vehicleFrom(body);
   if (!vehicle_make) errors.push('I need the vehicle make (for example Ford or Toyota).');
-  const vehicle_model = clean(body.vehicle_model, 50) || null;
-  let vehicle_year = Number.parseInt(body.vehicle_year, 10);
-  const maxYear = new Date().getFullYear() + 2;
-  if (!Number.isFinite(vehicle_year) || vehicle_year < 1950 || vehicle_year > maxYear) vehicle_year = null;
 
   let email = clean(body.email, 120).toLowerCase() || null;
   if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
@@ -223,6 +249,16 @@ export function validateBooking(body, { shop = config.shop, now = new Date() } =
   return { errors, value };
 }
 
+/** The date values the flow file can use, for one day (YYYY-MM-DD). */
+export function ariDateFields(date) {
+  return {
+    date,
+    // Month counted from 0, no zero padding ("2026-11-8" = Dec 8): what PrimeNG/Angular calendars (ARI) put in data-date
+    date_js: `${+date.slice(0, 4)}-${+date.slice(5, 7) - 1}-${+date.slice(8, 10)}`,
+    date_long: formatDateLong(date),
+  };
+}
+
 /** Everything the ARI bot's flow file can use as {{booking.xxx}} */
 export function buildAriContext(row) {
   const date = row.preferred_date instanceof Date
@@ -233,7 +269,22 @@ export function buildAriContext(row) {
   const vehicle = [row.vehicle_year, row.vehicle_make, row.vehicle_model].filter(Boolean).join(' ');
   const time12 = formatTime12(row.preferred_time);
   const dateLong = formatDateLong(date);
+  const isCallback = row.kind === 'callback';
+  const ariNotes = isCallback
+    ? [
+      `CALL-BACK REQUEST, NOT AN APPOINTMENT. Please call ${row.customer_name} at ${phone ? formatPhone(phone.digits, 'dashes') : row.phone}.`,
+      (row.notes ?? '').replace(/([^.!?\s])\s*$/, '$1.'),
+      vehicle ? `Vehicle: ${vehicle}.` : '',
+      `Taken by the AI phone receptionist, ref ${row.reference}.`,
+    ]
+    : [
+      `Booked by phone (AI receptionist), ref ${row.reference}.`,
+      row.notes ? `Issue: ${row.notes}` : '',
+      vehicle ? `Vehicle: ${vehicle}.` : '',
+      `Caller asked for ${dateLong} at ${time12}.`,
+    ];
   return {
+    is_callback: isCallback,
     reference: row.reference,
     customer_name: row.customer_name,
     first_name,
@@ -246,18 +297,10 @@ export function buildAriContext(row) {
     vehicle_model: row.vehicle_model ?? '',
     vehicle,
     service: row.service,
-    date,
-    // Month counted from 0, no zero padding ("2026-11-8" = Dec 8): what PrimeNG/Angular calendars (ARI) put in data-date
-    date_js: `${+date.slice(0, 4)}-${+date.slice(5, 7) - 1}-${+date.slice(8, 10)}`,
-    date_long: dateLong,
+    ...ariDateFields(date),
     time: row.preferred_time,
     time_12h: time12,
     notes: row.notes ?? '',
-    ari_notes: [
-      `Booked by phone (AI receptionist), ref ${row.reference}.`,
-      row.notes ? `Issue: ${row.notes}` : '',
-      vehicle ? `Vehicle: ${vehicle}.` : '',
-      `Caller asked for ${dateLong} at ${time12}.`,
-    ].filter(Boolean).join(' '),
+    ari_notes: ariNotes.filter(Boolean).join(' '),
   };
 }

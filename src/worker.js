@@ -113,7 +113,7 @@ async function processOne(browser, row, summary, flow) {
     );
     if (result.dryRun) summary.dryRun++;
     else summary.submitted++;
-    console.log(`[worker] ${row.reference} ${result.dryRun ? 'filled (dry run, not submitted)' : 'submitted to ARI'} at ${result.bookedSlot}`);
+    console.log(`[worker] ${row.reference}${row.kind === 'callback' ? ' (call-back)' : ''} ${result.dryRun ? 'filled (dry run, not submitted)' : 'submitted to ARI'} at ${result.bookedSlot}`);
   } catch (err) {
     await recordFailure(row, err, summary);
   }
@@ -132,8 +132,11 @@ async function recordFailure(row, err, summary) {
   if (giveUp) {
     summary.needsReview++;
     await sendAlert(
-      `${config.shop.name} phone booking ${row.reference} needs to be entered in ARI by hand (${err.message}). ${staffSummary(row)}`,
-      { type: 'booking_needs_review', reference: row.reference, error: err.message },
+      row.kind === 'callback'
+        ? `${config.shop.name} call-back request ${row.reference} from ${row.customer_name} ${row.phone} couldn't be added to ARI (${err.message}). ` +
+            `It was texted when the call came in and is on /admin. ${row.notes ?? ''}`
+        : `${config.shop.name} phone booking ${row.reference} needs to be entered in ARI by hand (${err.message}). ${staffSummary(row)}`,
+      { type: 'booking_needs_review', reference: row.reference, kind: row.kind, error: err.message },
     );
   } else {
     summary.retrying++;
